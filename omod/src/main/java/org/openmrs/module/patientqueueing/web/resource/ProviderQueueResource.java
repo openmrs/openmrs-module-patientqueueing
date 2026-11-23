@@ -32,6 +32,8 @@ import org.openmrs.module.webservices.rest.web.representation.Representation;
 import org.openmrs.module.webservices.rest.web.response.ResourceDoesNotSupportOperationException;
 import org.openmrs.module.webservices.rest.web.response.ResponseException;
 import org.openmrs.util.OpenmrsUtil;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -66,6 +68,16 @@ public class ProviderQueueResource extends DelegatingCrudResource<ProviderQueueE
 	@Override
 	@Authorized("Task: patientqueueing.manageQueue")
 	public ProviderQueueEntry save(ProviderQueueEntry delegate) {
+		// One transaction for the whole change, so a refusal part-way through rolls back
+		// what ran before it: without this, a user holding viewQueue and manageQueue but
+		// not sendPatientToQueue could set CALLED and get a 403 from the inner save while
+		// the entry is left called; forwarding with a comment and completing a visitor
+		// without the complete privilege did the same.
+		return new TransactionTemplate(Context.getRegisteredComponent("transactionManager",
+		    PlatformTransactionManager.class)).execute(status -> doSave(delegate));
+	}
+	
+	private ProviderQueueEntry doSave(ProviderQueueEntry delegate) {
 		if (delegate.getUuid() == null || delegate.getUuid().trim().isEmpty()) {
 			throw new IllegalArgumentException("uuid is required");
 		}
