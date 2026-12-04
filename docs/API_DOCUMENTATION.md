@@ -164,7 +164,7 @@ No patient identified (non-patient ticket):
 
 Create a non-patient queue entry (for visitors, companions, etc.).
 
-**Endpoint**: `POST /ws/rest/v1/patientqueueing/nonpatientqueue` — **Requires**: `Task: patientqueueing.checkIn`
+**Endpoint**: `POST /ws/rest/v1/patientqueueing/nonpatientqueue` — **Requires**: `Task: patientqueueing.checkIn`; a `queueType` additionally needs `Get Concepts`
 
 **Example**:
 ```bash
@@ -186,7 +186,7 @@ curl -X POST -H 'Content-Type: application/json' \
   "uuid": "non-patient-queue-uuid",
   "displayName": "Jane Smith",
   "phoneNumber": "+1234567890",
-  "queueType": null,
+  "queueType": {"uuid": "concept-uuid", "display": "Visitor"},
   "currentLocation": {"uuid": "location-uuid", "display": "OPD"},
   "locationTo": {"uuid": "location-uuid", "display": "OPD"},
   "queueRoom": {"uuid": "room-uuid", "display": "Room 1"},
