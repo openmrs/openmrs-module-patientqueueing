@@ -138,7 +138,8 @@
 					<configuration>
 						<useSystemClassLoader>false</useSystemClassLoader>
 						<junitArtifactName>junit:junit</junitArtifactName>
-						<!-- add-opens flags removed - they are Java 9+ only and this module targets Java 8 -->
+						<!-- set by the jdk9-plus profile so the test stack works on the CI Java matrix -->
+						<argLine>${openmrs.test.addOpens}</argLine>
 					</configuration>
 					<dependencies>
 						<dependency>
@@ -193,5 +194,23 @@
 	<properties>
 		<webservicesRestVersion>3.0.0</webservicesRestVersion>
 		<openmrsPlatformVersion>2.8.0</openmrsPlatformVersion>
+		<!-- Overridden on JDK 9+ by the jdk9-plus profile; empty here so JDK 8 runs surefire
+		     without flags it would reject -->
+		<openmrs.test.addOpens></openmrs.test.addOpens>
 	</properties>
+
+	<profiles>
+		<!-- Mockito 1.9.5 (via PowerMock 1.5) mocks through reflection on ClassLoader.defineClass,
+		     which JDK 16+ strong encapsulation blocks; open the needed packages when running tests
+		     on Java 9 or later -->
+		<profile>
+			<id>jdk9-plus</id>
+			<activation>
+				<jdk>[9,)</jdk>
+			</activation>
+			<properties>
+				<openmrs.test.addOpens>--add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED</openmrs.test.addOpens>
+			</properties>
+		</profile>
+	</profiles>
 </project>
