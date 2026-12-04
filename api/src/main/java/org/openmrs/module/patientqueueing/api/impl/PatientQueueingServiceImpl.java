@@ -240,10 +240,8 @@ public class PatientQueueingServiceImpl extends BaseOpenmrsService implements Pa
     }
 
     /**
-     * @see org.openmrs.module.patientqueueing.api.PatientQueueingService#
-     * getPatientQueueByParentLocation(org.openmrs.Location,
-     * org.openmrs.module.patientqueueing.model.PatientQueue.Status, java.util.Date dateFrom,
-     * java.util.Date)
+     * @see org.openmrs.module.patientqueueing.api.PatientQueueingService#getPatientQueueByParentLocation(org.openmrs.Location,
+     *      org.openmrs.module.patientqueueing.model.PatientQueue.Status, java.util.Date, java.util.Date, boolean)
      */
     @Override
     public List<PatientQueue> getPatientQueueByParentLocation(Location parentLocation, PatientQueue.Status status, Date fromDate, Date toDate, boolean onlyInQueueRooms) {

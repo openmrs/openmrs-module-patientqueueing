@@ -182,10 +182,8 @@ public class PatientQueueingDao {
 	}
 	
 	/**
-	 * @see org.openmrs.module.patientqueueing.api.PatientQueueingService#
-	 *      getPatientQueueByParentLocation(org.openmrs.Location,
-	 *      org.openmrs.module.patientqueueing.model.PatientQueue.Status,java.util.Date dateFrom,
-	 *      java.util.Date)
+	 * @see org.openmrs.module.patientqueueing.api.PatientQueueingService#getPatientQueueByParentLocation(org.openmrs.Location,
+	 *      org.openmrs.module.patientqueueing.model.PatientQueue.Status, java.util.Date, java.util.Date, boolean)
 	 */
 	public List<PatientQueue> getPatientsInQueueRoom(List<Location> queueRooms, PatientQueue.Status status, Date fromDate, Date toDate) {
 		Criteria criteria = getSession().createCriteria(PatientQueue.class);
