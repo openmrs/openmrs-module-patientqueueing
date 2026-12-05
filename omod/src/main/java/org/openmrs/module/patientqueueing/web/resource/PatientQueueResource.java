@@ -8,6 +8,7 @@ import io.swagger.models.properties.DateProperty;
 import io.swagger.models.properties.RefProperty;
 import io.swagger.models.properties.IntegerProperty;
 import org.openmrs.Location;
+import org.openmrs.annotation.Authorized;
 import org.openmrs.api.context.Context;
 import org.openmrs.module.patientqueueing.api.PatientQueueingService;
 import org.openmrs.module.patientqueueing.model.PatientQueue;
@@ -15,6 +16,7 @@ import org.openmrs.module.webservices.rest.SimpleObject;
 import org.openmrs.module.webservices.rest.web.ConversionUtil;
 import org.openmrs.module.webservices.rest.web.RequestContext;
 import org.openmrs.module.webservices.rest.web.RestConstants;
+import org.openmrs.module.webservices.rest.web.annotation.PropertySetter;
 import org.openmrs.module.webservices.rest.web.annotation.Resource;
 import org.openmrs.module.webservices.rest.web.api.RestService;
 import org.openmrs.module.webservices.rest.web.representation.DefaultRepresentation;
@@ -39,6 +41,9 @@ import java.util.Map;
 @Resource(name = RestConstants.VERSION_1 + "/patientqueue", supportedClass = PatientQueue.class, supportedOpenmrsVersions = { "1.9.* - 9.*" })
 public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 	
+	private static final List<PatientQueue.Status> DASHBOARD_ONLY = Arrays.asList(PatientQueue.Status.ON_HOLD,
+	    PatientQueue.Status.NO_SHOW, PatientQueue.Status.TRANSFERRED);
+	
 	@Override
 	public PatientQueue newDelegate() {
 		return new PatientQueue();
@@ -52,6 +57,7 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 	}
 	
 	@Override
+	@Authorized("Task: patientqueueing.viewQueue")
 	public PatientQueue getByUniqueId(String uniqueId) {
 		PatientQueue patientQueue = null;
 		Integer id = null;
@@ -108,7 +114,21 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 		return patientQueue;
 	}
 	
+	// Create and update both set the status through here; hold, no-show and transfer carry
+	// transition rules and need manageQueue, so moves into or out of them go through
+	// providerqueuebylocation
+	@PropertySetter("status")
+	public static void setStatus(PatientQueue delegate, PatientQueue.Status status) {
+		PatientQueue.Status from = delegate.getStatus();
+		if (from != status && (DASHBOARD_ONLY.contains(from) || DASHBOARD_ONLY.contains(status))) {
+			throw new ResourceDoesNotSupportOperationException(
+			        "Use patientqueueing/providerqueuebylocation to move a queue entry from " + from + " to " + status);
+		}
+		delegate.setStatus(status);
+	}
+	
 	@Override
+	@Authorized("Task: patientqueueing.viewQueue")
 	public NeedsPaging<PatientQueue> doGetAll(RequestContext context) throws ResponseException {
 		return new NeedsPaging<PatientQueue>(new ArrayList<PatientQueue>(Context.getService(PatientQueueingService.class)
 		        .getPatientQueueList(null, null, null, null, null, null, null)), context);
@@ -235,11 +255,11 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 			location = Context.getLocationService().getLocationByUuid(locationQuery);
 		}
 		
-		if (status != null && status.equals("pending")) {
+		if (status != null && status.equalsIgnoreCase("pending")) {
 			queueStatus = PatientQueue.Status.PENDING;
-		} else if (status != null && status.equals("completed")) {
+		} else if (status != null && status.equalsIgnoreCase("completed")) {
 			queueStatus = PatientQueue.Status.COMPLETED;
-		} else if (status != null && status.equals("picked")) {
+		} else if (status != null && status.equalsIgnoreCase("picked")) {
 			queueStatus = PatientQueue.Status.PICKED;
 		}
 		
@@ -257,6 +277,22 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 			PatientQueuesByQuery = patientQueueingService.getPatientQueueListBySearchParams(
 			    context.getParameter("searchString"), OpenmrsUtil.firstSecondOfDay(new Date()),
 			    OpenmrsUtil.getLastMomentOfDay(new Date()), location, null, queueStatus, room);
+		}
+		
+		// COMPLETED entries stay in the default response so status=COMPLETED queries and
+		// clients' Completed tabs keep working; clients that only want the active queue
+		// opt out with &activeOnly=true
+		boolean activeOnly = Boolean.parseBoolean(context.getParameter("activeOnly"));
+		if (activeOnly && PatientQueuesByQuery != null && queueStatus != PatientQueue.Status.COMPLETED) {
+			List<PatientQueue> filtered = new java.util.ArrayList<PatientQueue>();
+			for (PatientQueue queue : PatientQueuesByQuery) {
+				// TRANSFERRED rows belong to the room the patient left, not the active queue here
+				if (queue.getStatus() != PatientQueue.Status.COMPLETED
+				        && queue.getStatus() != PatientQueue.Status.TRANSFERRED) {
+					filtered.add(queue);
+				}
+			}
+			PatientQueuesByQuery = filtered;
 		}
 		
 		return new NeedsPaging<PatientQueue>(PatientQueuesByQuery, context);
@@ -287,17 +323,7 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 			        .property("comment", new StringProperty()).property("status", new StringProperty())
 			        .property("datePicked", new DateProperty()).property("dateCompleted", new DateProperty());
 		}
-		if (rep instanceof DefaultRepresentation) {
-			model.property("patient", new RefProperty("#/definitions/PatientGetRef"))
-			        .property("creator", new RefProperty("#/definitions/UserGetRef"))
-			        .property("changedBy", new RefProperty("#/definitions/UserGetRef"))
-			        .property("voidedBy", new RefProperty("#/definitions/UserGetRef"))
-			        .property("provider", new RefProperty("#/definitions/ProviderGetRef"))
-			        .property("locationFrom", new RefProperty("#/definitions/LocationGetRef"))
-			        .property("locationTo", new RefProperty("#/definitions/LocationGetRef"))
-			        .property("encounter", new RefProperty("#/definitions/EncounterGetRef"));
-			
-		} else if (rep instanceof FullRepresentation) {
+		if (rep instanceof DefaultRepresentation || rep instanceof FullRepresentation) {
 			model.property("patient", new RefProperty("#/definitions/PatientGetRef"))
 			        .property("creator", new RefProperty("#/definitions/UserGetRef"))
 			        .property("changedBy", new RefProperty("#/definitions/UserGetRef"))
@@ -321,17 +347,7 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 			        .property("status", new StringProperty()).property("datePicked", new DateProperty())
 			        .property("dateCompleted", new DateProperty());
 		}
-		if (rep instanceof DefaultRepresentation) {
-			model.property("patient", new RefProperty("#/definitions/PatientCreate"))
-			        .property("creator", new RefProperty("#/definitions/UserCreate"))
-			        .property("changedBy", new RefProperty("#/definitions/UserCreate"))
-			        .property("voidedBy", new RefProperty("#/definitions/UserCreate"))
-			        .property("provider", new RefProperty("#/definitions/ProviderCreate"))
-			        .property("locationFrom", new RefProperty("#/definitions/LocationCreate"))
-			        .property("locationTo", new RefProperty("#/definitions/LocationCreate"))
-			        .property("encounter", new RefProperty("#/definitions/EncounterCreate"));
-			
-		} else if (rep instanceof FullRepresentation) {
+		if (rep instanceof DefaultRepresentation || rep instanceof FullRepresentation) {
 			model.property("patient", new RefProperty("#/definitions/PatientCreate"))
 			        .property("creator", new RefProperty("#/definitions/UserCreate"))
 			        .property("changedBy", new RefProperty("#/definitions/UserCreate"))
@@ -351,6 +367,6 @@ public class PatientQueueResource extends DelegatingCrudResource<PatientQueue> {
 		        .property("encounter", new StringProperty()).property("status", new StringProperty())
 		        .property("datePicked", new DateProperty()).property("dateCompleted", new DateProperty())
 		        .property("provider", new RefProperty("#/definitions/ProviderCreate"))
-		        .property("voided", new BooleanProperty()).property("queueRoom", new BooleanProperty());
+		        .property("voided", new BooleanProperty()).property("queueRoom", new StringProperty());
 	}
 }

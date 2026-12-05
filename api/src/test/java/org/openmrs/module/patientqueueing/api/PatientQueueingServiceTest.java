@@ -19,10 +19,18 @@ import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.openmrs.Location;
 import org.openmrs.Patient;
+import org.openmrs.Person;
+import org.openmrs.PersonName;
+import org.openmrs.Privilege;
 import org.openmrs.Provider;
+import org.openmrs.Role;
+import org.openmrs.User;
+import org.openmrs.api.APIException;
+import org.openmrs.api.UserService;
 import org.openmrs.api.context.Context;
 import org.openmrs.module.patientqueueing.api.dao.PatientQueueingDao;
 import org.openmrs.module.patientqueueing.api.impl.PatientQueueingServiceImpl;
+import org.openmrs.module.patientqueueing.model.NonPatientQueue;
 import org.openmrs.module.patientqueueing.model.PatientQueue;
 import org.openmrs.test.BaseModuleContextSensitiveTest;
 import org.openmrs.util.OpenmrsUtil;
@@ -536,5 +544,468 @@ public class PatientQueueingServiceTest extends BaseModuleContextSensitiveTest {
 		List capturedLocations = locationsCaptor.getValue();
 		Assert.assertNotNull(capturedLocations);
 		Assert.assertFalse(capturedLocations.isEmpty());
+	}
+	
+	// ===== Transition rule tests (drive the service directly, no REST harness needed) =====
+	
+	private PatientQueue incompleteEntryForPatient10000(Location location) {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Patient patient = Context.getPatientService().getPatient(10000);
+		PatientQueue entry = service.getIncompletePatientQueue(patient, location);
+		Assert.assertNotNull("Expected an open queue entry for patient 10000 at the location", entry);
+		return entry;
+	}
+	
+	@Test
+	public void transferPatientQueue_shouldKeepSingleOpenEntry_whenTransferringBackToOriginalLocation() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Patient patient = Context.getPatientService().getPatient(10000);
+		Location roomA = Context.getLocationService().getLocation(1);
+		Location roomB = Context.getLocationService().getLocation(10000);
+		
+		PatientQueue entryA = incompleteEntryForPatient10000(roomA);
+		
+		// Forward A -> B, then B -> A: the destination must end up with exactly one open entry
+		PatientQueue entryB = service.transferPatientQueue(entryA, roomB, null);
+		Assert.assertEquals(PatientQueue.Status.PENDING, entryB.getStatus());
+		PatientQueue entryC = service.transferPatientQueue(entryB, roomA, null);
+		Assert.assertEquals(PatientQueue.Status.PENDING, entryC.getStatus());
+		
+		PatientQueue liveAtA = service.getIncompletePatientQueue(patient, roomA);
+		Assert.assertNotNull(liveAtA);
+		Assert.assertEquals(entryC.getUuid(), liveAtA.getUuid());
+		
+		// The dashboard can still call the patient at A without NonUniqueResultException
+		service.pickPatientQueue(liveAtA, null, null);
+		Assert.assertEquals(PatientQueue.Status.PICKED, service.getPatientQueueByUuid(liveAtA.getUuid()).getStatus());
+	}
+	
+	@Test
+	public void transferPatientQueue_shouldCompleteTheOpenEntryAtTheDestination() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Patient patient = Context.getPatientService().getPatient(10000);
+		Location roomB = Context.getLocationService().getLocation(10000);
+		
+		// The patient is already queued at B; forwarding A -> B must complete that open
+		// entry, or the destination ends up with two and the next CALLED 500s
+		PatientQueue atB = new PatientQueue();
+		atB.setPatient(patient);
+		atB.setLocationTo(roomB);
+		atB.setStatus(PatientQueue.Status.PENDING);
+		service.savePatientQue(atB);
+		
+		PatientQueue moved = service.transferPatientQueue(incompleteEntryForPatient10000(Context.getLocationService()
+		        .getLocation(1)), roomB, null);
+		
+		Assert.assertEquals(PatientQueue.Status.COMPLETED, atB.getStatus());
+		Assert.assertEquals(moved.getUuid(), service.getIncompletePatientQueue(patient, roomB).getUuid());
+	}
+	
+	@Test
+	public void savePatientQue_shouldNotCompleteLiveEntry_whenSavingARowAlreadyClosed() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Patient patient = Context.getPatientService().getPatient(10000);
+		Location roomA = Context.getLocationService().getLocation(1);
+		Location roomB = Context.getLocationService().getLocation(10000);
+		
+		PatientQueue entryA = incompleteEntryForPatient10000(roomA);
+		PatientQueue entryB = service.transferPatientQueue(entryA, roomB, null);
+		PatientQueue entryC = service.transferPatientQueue(entryB, roomA, null);
+		
+		// A comment-only update on the old TRANSFERRED row (room A's dashboard still lists it)
+		// must not complete the patient's live entry at A
+		entryA.setComment("Late note");
+		service.savePatientQue(entryA);
+		
+		PatientQueue liveAtA = service.getIncompletePatientQueue(patient, roomA);
+		Assert.assertNotNull("The live entry at A must survive saving the closed row", liveAtA);
+		Assert.assertEquals(entryC.getUuid(), liveAtA.getUuid());
+		Assert.assertEquals(PatientQueue.Status.PENDING, liveAtA.getStatus());
+	}
+	
+	@Test
+	public void completePatientQueue_shouldRefuseTransferredEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		Location roomB = Context.getLocationService().getLocation(10000);
+		
+		PatientQueue entryA = incompleteEntryForPatient10000(roomA);
+		service.transferPatientQueue(entryA, roomB, null);
+		
+		try {
+			service.completePatientQueue(entryA);
+			Assert.fail("Completing a transferred entry must be refused");
+		}
+		catch (APIException e) {
+			Assert.assertEquals(PatientQueue.Status.TRANSFERRED, service.getPatientQueueByUuid(entryA.getUuid()).getStatus());
+		}
+	}
+	
+	// Each illegal transition must be refused, not silently applied (a refusal case per rule)
+	
+	@Test(expected = IllegalArgumentException.class)
+	public void savePatientQue_shouldRefuseNullQueueEntry() {
+		Context.getService(PatientQueueingService.class).savePatientQue(null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void holdPatientQueue_shouldRefuseACompletedEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		PatientQueue entry = incompleteEntryForPatient10000(Context.getLocationService().getLocation(1));
+		service.completePatientQueue(entry);
+		service.holdPatientQueue(entry);
+	}
+	
+	@Test(expected = APIException.class)
+	public void holdPatientQueue_shouldRefuseANoShowEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		PatientQueue entry = service.markPatientQueueNoShow(service.pickPatientQueue(incompleteEntryForPatient10000(roomA),
+		    null, null));
+		service.holdPatientQueue(entry);
+	}
+	
+	@Test(expected = APIException.class)
+	public void pickPatientQueue_shouldRefuseATransferredEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		Location roomB = Context.getLocationService().getLocation(10000);
+		PatientQueue entry = incompleteEntryForPatient10000(roomA);
+		service.transferPatientQueue(entry, roomB, null);
+		service.pickPatientQueue(entry, null, null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void recallPatientQueue_shouldRefuseAPendingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		service.recallPatientQueue(incompleteEntryForPatient10000(Context.getLocationService().getLocation(1)), null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void markPatientQueueNoShow_shouldRefuseAPendingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		service.markPatientQueueNoShow(incompleteEntryForPatient10000(Context.getLocationService().getLocation(1)));
+	}
+	
+	@Test(expected = APIException.class)
+	public void reopenPatientQueue_shouldRefuseACompletedEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		PatientQueue entry = incompleteEntryForPatient10000(roomA);
+		service.completePatientQueue(entry);
+		service.reopenPatientQueue(entry);
+	}
+	
+	@Test(expected = APIException.class)
+	public void transferPatientQueue_shouldRefuseACompletedEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		PatientQueue entry = incompleteEntryForPatient10000(roomA);
+		service.completePatientQueue(entry);
+		service.transferPatientQueue(entry, Context.getLocationService().getLocation(10000), null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void callNonPatientQueue_shouldRefuseAnAlreadyCalledEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		NonPatientQueue npq = service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null);
+		service.callNonPatientQueue(npq, null);
+		service.callNonPatientQueue(npq, null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void startServingNonPatientQueue_shouldRefuseACalledEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		NonPatientQueue npq = service.callNonPatientQueue(
+		    service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null), null);
+		service.startServingNonPatientQueue(npq, null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void completeNonPatientQueue_shouldRefuseAWaitingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		service.completeNonPatientQueue(
+		    service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null), null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void skipNonPatientQueue_shouldRefuseAWaitingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		service.skipNonPatientQueue(service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1,
+		    null));
+	}
+	
+	@Test(expected = APIException.class)
+	public void cancelNonPatientQueue_shouldRefuseACompletedEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		NonPatientQueue npq = service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null);
+		service.callNonPatientQueue(npq, null);
+		service.markNonPatientQueueArrived(npq);
+		service.startServingNonPatientQueue(npq, null);
+		service.completeNonPatientQueue(npq, null);
+		service.cancelNonPatientQueue(npq);
+	}
+	
+	@Test(expected = APIException.class)
+	public void transferNonPatientQueue_shouldRefuseACancelledEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		NonPatientQueue npq = service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null);
+		service.cancelNonPatientQueue(npq);
+		service.transferNonPatientQueue(npq, room, null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void markNonPatientQueueArrived_shouldRefuseAWaitingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		service.markNonPatientQueueArrived(service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room,
+		    room, 1, null));
+	}
+	
+	@Test(expected = APIException.class)
+	public void holdNonPatientQueue_shouldRefuseACancelledEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		service.holdNonPatientQueue(service.cancelNonPatientQueue(service.createNonPatientQueueEntry("Jane Doe",
+		    "+1234567890", null, room, room, room, 1, null)));
+	}
+	
+	@Test(expected = APIException.class)
+	public void recallNonPatientQueue_shouldRefuseAWaitingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		service.recallNonPatientQueue(
+		    service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null), null);
+	}
+	
+	@Test(expected = APIException.class)
+	public void markNonPatientQueueNoShow_shouldRefuseAWaitingEntry() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		service.markNonPatientQueueNoShow(service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room,
+		    room, 1, null));
+	}
+	
+	@Test
+	public void patientQueueTransitions_holdRecallNoShowAndReopen() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		
+		PatientQueue entry = incompleteEntryForPatient10000(roomA);
+		Provider provider = Context.getProviderService().getProvider(1);
+		Assert.assertNotNull(provider);
+		
+		entry = service.holdPatientQueue(entry);
+		Assert.assertEquals(PatientQueue.Status.ON_HOLD, entry.getStatus());
+		
+		entry = service.recallPatientQueue(entry, provider);
+		Assert.assertEquals(PatientQueue.Status.PICKED, entry.getStatus());
+		
+		entry = service.markPatientQueueNoShow(entry);
+		Assert.assertEquals(PatientQueue.Status.NO_SHOW, entry.getStatus());
+		
+		entry = service.reopenPatientQueue(entry);
+		Assert.assertEquals(PatientQueue.Status.PENDING, entry.getStatus());
+		// reopening must not drop the assignment: check-in leaves a provider on a PENDING row
+		// on purpose (LeastBusy counts it), so a recall that cleared it would leave the next
+		// call with no provider. Picking with one first makes this assertion bite.
+		Assert.assertNotNull(entry.getProvider());
+	}
+	
+	@Test
+	public void getNonPatientQueues_shouldReturnEntriesForANamedRoomWithoutTheRoomTag() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		// 10003 carries no Queue Room tag; 10000/10001/10002 do
+		Location room = Context.getLocationService().getLocation(10003);
+		service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null);
+		
+		// the room the caller named is always searched; only its hierarchy expansion cares about
+		// the Room tag, so a dashboard pointing at an untagged room must still see its tickets
+		List<NonPatientQueue> queues = service.getNonPatientQueues(null, null, null, room, null, null);
+		Assert.assertEquals(1, queues.size());
+	}
+	
+	@Test
+	public void countPendingQueuesByLocation_shouldReturnNoCountsForAnEmptyLocationList() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(1);
+		
+		// the entry must be a PENDING patient entry created today: without the empty-list guard
+		// (dropping the filter counts facility-wide), this entry would appear and the assertion
+		// below would fail
+		PatientQueue pending = new PatientQueue();
+		pending.setPatient(Context.getPatientService().getPatient(10000));
+		pending.setLocationFrom(room);
+		pending.setLocationTo(room);
+		pending.setStatus(PatientQueue.Status.PENDING);
+		pending.setDateCreated(new Date());
+		service.savePatientQue(pending);
+		
+		// an empty location list means no matches, not facility-wide counts
+		java.util.Map<String, Integer> counts = service.countPendingQueuesByLocation(new java.util.ArrayList<Location>(),
+		    org.openmrs.util.OpenmrsUtil.firstSecondOfDay(new Date()),
+		    org.openmrs.util.OpenmrsUtil.getLastMomentOfDay(new Date()));
+		Assert.assertTrue(counts.isEmpty());
+	}
+	
+	@Test
+	public void nonPatientQueueLifecycle_holdRecallNoShowSkipAndComplete() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location room = Context.getLocationService().getLocation(10000);
+		
+		NonPatientQueue npq = service.createNonPatientQueueEntry("Jane Doe", "+1234567890", null, room, room, room, 1, null);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.WAITING, npq.getStatus());
+		
+		npq = service.callNonPatientQueue(npq, null);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.CALLED, npq.getStatus());
+		
+		npq = service.holdNonPatientQueue(npq);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.HOLD, npq.getStatus());
+		
+		npq = service.recallNonPatientQueue(npq, null);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.CALLED, npq.getStatus());
+		
+		npq = service.markNonPatientQueueNoShow(npq);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.NO_SHOW, npq.getStatus());
+		
+		npq = service.recallNonPatientQueue(npq, null);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.CALLED, npq.getStatus());
+		
+		npq = service.skipNonPatientQueue(npq);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.WAITING, npq.getStatus());
+		
+		npq = service.callNonPatientQueue(npq, null);
+		npq = service.markNonPatientQueueArrived(npq);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.ARRIVED, npq.getStatus());
+		
+		npq = service.startServingNonPatientQueue(npq, null);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.SERVING, npq.getStatus());
+		
+		npq = service.completeNonPatientQueue(npq, null);
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.COMPLETED, npq.getStatus());
+		Assert.assertNotNull(npq.getEndedAt());
+	}
+	
+	@Test
+	public void transferNonPatientQueue_shouldKeepSourceLocationOnTransferredRow() {
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		Location roomA = Context.getLocationService().getLocation(1);
+		Location roomB = Context.getLocationService().getLocation(10000);
+		
+		NonPatientQueue npq = service.createNonPatientQueueEntry("John Doe", "+1234567890", null, roomA, roomA, null, 1,
+		    null);
+		
+		NonPatientQueue transferred = service.transferNonPatientQueue(npq, roomB, null);
+		
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.TRANSFERRED, npq.getStatus());
+		Assert.assertEquals(roomA.getUuid(), npq.getLocationTo().getUuid());
+		Assert.assertEquals(NonPatientQueue.NonPatientQueueStatus.WAITING, transferred.getStatus());
+		Assert.assertEquals(roomB.getUuid(), transferred.getLocationTo().getUuid());
+	}
+	
+	// ===== Authorization enforcement (assert actual failures, not annotations) =====
+	
+	/**
+	 * Creates a fresh role holding exactly the given privileges and authenticates as a new user
+	 * with only that role. Names are uniqued so tests stay independent regardless of run order.
+	 */
+	private void authenticateAsUserWithPrivileges(String... privilegeNames) {
+		UserService userService = Context.getUserService();
+		String suffix = Long.toString(System.nanoTime());
+		
+		Role role = new Role("queue privilege test role " + suffix, "Transient role for privilege tests");
+		for (String privilegeName : privilegeNames) {
+			role.addPrivilege(userService.savePrivilege(new Privilege(privilegeName, "Transient privilege for tests")));
+		}
+		userService.saveRole(role);
+		
+		User user = new User();
+		user.setPerson(new Person());
+		user.addName(new PersonName("Queue", null, "PrivilegeTest"));
+		user.getPerson().setGender("F");
+		user.setUsername("queueprivtest" + suffix);
+		user.addRole(role);
+		userService.createUser(user, "QueueTest123");
+		
+		Context.authenticate(user.getUsername(), "QueueTest123");
+	}
+	
+	private void assertPrivilegeRefused(Runnable serviceCall, String privilegeName) {
+		try {
+			serviceCall.run();
+			Assert.fail("Expected an authorization failure without " + privilegeName);
+		}
+		catch (APIException e) {
+			// The advice's message is the unlocalized "error.privilegesRequired" code in the test
+			// context (no message bundle loaded), so it never names the privilege — the refusal
+			// itself is the assertion
+		}
+	}
+	
+	@Test
+	public void getPatientQueueById_shouldRefuseWithoutViewQueuePrivilege() {
+		authenticateAsUserWithPrivileges();
+		
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		assertPrivilegeRefused(new Runnable() {
+			
+			@Override
+			public void run() {
+				service.getPatientQueueById(1);
+			}
+		}, "viewQueue");
+	}
+	
+	@Test
+	public void savePatientQue_shouldRefuseWithoutSendPatientToQueuePrivilege() {
+		authenticateAsUserWithPrivileges("Task: patientqueueing.viewQueue");
+		
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		assertPrivilegeRefused(new Runnable() {
+			
+			@Override
+			public void run() {
+				service.savePatientQue(new PatientQueue());
+			}
+		}, "sendPatientToQueue");
+	}
+	
+	@Test
+	public void pickPatientQueue_shouldRefuseReadOnlyUserWithoutManageQueuePrivilege() {
+		// Get Patients and Get Locations are needed only so the entry-setup helper can load
+		// patient 10000 and its queue room
+		authenticateAsUserWithPrivileges("Task: patientqueueing.viewQueue", "Get Patients", "Get Locations");
+		
+		final PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		final PatientQueue entry = incompleteEntryForPatient10000(Context.getLocationService().getLocation(1));
+		assertPrivilegeRefused(new Runnable() {
+			
+			@Override
+			public void run() {
+				service.pickPatientQueue(entry, null, null);
+			}
+		}, "manageQueue");
+	}
+	
+	@Test
+	public void pickPatientQueue_shouldAllowUserWithManageQueuePrivilege() {
+		// Get Patients and Get Locations are needed only so the entry-setup helper can load
+		// patient 10000 and its queue room
+		authenticateAsUserWithPrivileges("Task: patientqueueing.viewQueue", "Task: patientqueueing.manageQueue",
+		    "Get Patients", "Get Locations");
+		
+		PatientQueueingService service = Context.getService(PatientQueueingService.class);
+		PatientQueue entry = incompleteEntryForPatient10000(Context.getLocationService().getLocation(1));
+		
+		// Positive control: the same call the read-only test refuses must succeed here,
+		// proving the refusal is about the privilege and not the setup
+		PatientQueue picked = service.pickPatientQueue(entry, null, null);
+		Assert.assertEquals(PatientQueue.Status.PICKED, picked.getStatus());
 	}
 }

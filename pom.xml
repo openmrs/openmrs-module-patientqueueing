@@ -10,7 +10,7 @@
 
 	<groupId>org.openmrs.module</groupId>
 	<artifactId>patientqueueing</artifactId>
-	<version>2.0.2-SNAPSHOT</version>
+	<version>3.0.0-SNAPSHOT</version>
 	<packaging>pom</packaging>
 	<name>Patient Queueing</name>
 	<description>This Module Provides functionality to Queue Patient In a Hospital with a health care provider Dashboard to allow them to see the people in queue, message other providers and receive messages from other providers regarding patient care</description>
@@ -70,6 +70,15 @@
 				<scope>test</scope>
 			</dependency>
 
+			<!-- Surefire 3.x refuses JUnit < 4.12; override the 4.11 pulled in
+				by the platform 1.12 test dependencies -->
+			<dependency>
+				<groupId>junit</groupId>
+				<artifactId>junit</artifactId>
+				<version>4.13.2</version>
+				<scope>test</scope>
+			</dependency>
+
 			<!-- End OpenMRS core -->
 
 			<!-- Importing versions from refapp distro -->
@@ -102,6 +111,7 @@
 				<plugin>
 					<groupId>org.apache.maven.plugins</groupId>
 					<artifactId>maven-compiler-plugin</artifactId>
+					<version>3.13.0</version>
 					<configuration>
 						<target>1.8</target>
 						<source>1.8</source>
@@ -128,6 +138,8 @@
 					<configuration>
 						<useSystemClassLoader>false</useSystemClassLoader>
 						<junitArtifactName>junit:junit</junitArtifactName>
+						<!-- set by the jdk9-plus profile so the test stack works on the CI Java matrix -->
+						<argLine>${openmrs.test.addOpens}</argLine>
 					</configuration>
 					<dependencies>
 						<dependency>
@@ -166,8 +178,39 @@
 		</pluginRepository>
 	</pluginRepositories>
 
+	<distributionManagement>
+		<repository>
+			<id>openmrs-repo-modules</id>
+			<name>OpenMRS Nexus Modules</name>
+			<url>https://mavenrepo.openmrs.org/nexus/content/repositories/modules</url>
+		</repository>
+		<snapshotRepository>
+			<id>openmrs-repo-snapshots</id>
+			<name>OpenMRS Nexus Snapshots</name>
+			<url>https://mavenrepo.openmrs.org/nexus/content/repositories/snapshots</url>
+		</snapshotRepository>
+	</distributionManagement>
+
 	<properties>
 		<webservicesRestVersion>3.0.0</webservicesRestVersion>
 		<openmrsPlatformVersion>2.8.0</openmrsPlatformVersion>
+		<!-- Overridden on JDK 9+ by the jdk9-plus profile; empty here so JDK 8 runs surefire
+		     without flags it would reject -->
+		<openmrs.test.addOpens></openmrs.test.addOpens>
 	</properties>
+
+	<profiles>
+		<!-- Mockito 1.9.5 (via PowerMock 1.5) mocks through reflection on ClassLoader.defineClass,
+		     which JDK 16+ strong encapsulation blocks; open the needed packages when running tests
+		     on Java 9 or later -->
+		<profile>
+			<id>jdk9-plus</id>
+			<activation>
+				<jdk>[9,)</jdk>
+			</activation>
+			<properties>
+				<openmrs.test.addOpens>--add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED</openmrs.test.addOpens>
+			</properties>
+		</profile>
+	</profiles>
 </project>
