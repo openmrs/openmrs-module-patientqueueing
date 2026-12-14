@@ -10,7 +10,7 @@
 
 	<groupId>org.openmrs.module</groupId>
 	<artifactId>patientqueueing</artifactId>
-	<version>3.0.0-SNAPSHOT</version>
+	<version>3.0.0</version>
 	<packaging>pom</packaging>
 	<name>Patient Queueing</name>
 	<description>This Module Provides functionality to Queue Patient In a Hospital with a health care provider Dashboard to allow them to see the people in queue, message other providers and receive messages from other providers regarding patient care</description>
@@ -21,7 +21,7 @@
 		<connection>scm:git:git@github.com:openmrs/openmrs-module-patientqueueing.git</connection>
 		<developerConnection>scm:git:git@github.com:openmrs/openmrs-module-patientqueueing.git</developerConnection>
 		<url>https://github.com/openmrs/openmrs-module-patientqueueing/</url>
-	  <tag>HEAD</tag>
+	  <tag>3.0.0</tag>
   </scm>
 
 	<modules>
@@ -70,8 +70,7 @@
 				<scope>test</scope>
 			</dependency>
 
-			<!-- Surefire 3.x refuses JUnit < 4.12; override the 4.11 pulled in
-				by the platform 1.12 test dependencies -->
+			<!-- Surefire 3.x refuses JUnit < 4.12; override the 4.11 pulled in by the platform 1.12 test dependencies -->
 			<dependency>
 				<groupId>junit</groupId>
 				<artifactId>junit</artifactId>
@@ -197,7 +196,7 @@
 		<openmrsPlatformVersion>2.8.0</openmrsPlatformVersion>
 		<!-- Overridden on JDK 9+ by the jdk9-plus profile; empty here so JDK 8 runs surefire
 		     without flags it would reject -->
-		<openmrs.test.addOpens></openmrs.test.addOpens>
+		<openmrs.test.addOpens />
 	</properties>
 
 	<profiles>
