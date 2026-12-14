@@ -608,7 +608,7 @@ public class QueueKioskResource extends DelegatingCrudResource<SimpleObject> {
 	
 	/**
 	 * Get complete patient journey through the facility Shows completed services, current service,
-	 * and upcoming services GET /ws/rest/v1/kiosk?journey=true&ticketNumber=XXX
+	 * and upcoming services GET {@code /ws/rest/v1/kiosk?journey=true&ticketNumber=XXX}
 	 * 
 	 * @param context request context with ticketNumber parameter
 	 * @return SimpleObject with journey details

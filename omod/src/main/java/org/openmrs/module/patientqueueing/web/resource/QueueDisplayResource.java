@@ -45,8 +45,8 @@ import java.util.List;
 
 /**
  * Patient-facing Queue Display feed (computed DTO). GET
- * /ws/rest/v1/display?type=facility|location|room&uuid=<locationUuid>&date=today|YYYY-MM-DD NOTE:
- * Query-params are treated as SEARCH by OpenMRS REST -> doSearch(...) must be implemented. Follows
+ * {@code /ws/rest/v1/display?type=facility|location|room&uuid=<locationUuid>&date=today|YYYY-MM-DD} NOTE:
+ * Query-params are treated as SEARCH by OpenMRS REST, hence doSearch(...) must be implemented. Follows
  * UgandaEMR QueueDisplayResource pattern for clean, maintainable code.
  */
 @Resource(name = RestConstants.VERSION_1 + "/patientqueueing/display", supportedClass = QueueDisplayDto.class, supportedOpenmrsVersions = { "1.9.* - 9.*" })
@@ -91,7 +91,7 @@ public class QueueDisplayResource extends DelegatingCrudResource<QueueDisplayDto
 	}
 	
 	/**
-	 * OpenMRS REST routes GET with query params here. Example: /display?type=facility&uuid=...
+	 * OpenMRS REST routes GET with query params here. Example: {@code /display?type=facility&uuid=...}
 	 */
 	@Override
 	@Authorized("Task: patientqueueing.viewQueue")

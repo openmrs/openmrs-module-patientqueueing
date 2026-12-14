@@ -40,8 +40,6 @@ public interface PatientQueueingService extends OpenmrsService {
 	 * @param location Location where the generation of the queue is initiated
 	 * @param patient the patient who the visit number is for in a given queue
 	 * @return will return a string with format LOC-dd/MM/yyy-000-1
-	 * @throws ParseException
-	 * @throws IOException
 	 */
 	public String generateVisitNumber(Location location, Patient patient);
 	
@@ -99,7 +97,7 @@ public interface PatientQueueingService extends OpenmrsService {
 	 * @param locationFrom Location Where patient was sent from
 	 * @param patient The patient who is in the queue
 	 * @param status Status such as COMPLETED,PENDING
-	 * @return List<PatientQueue> A list of patientQueue that meet the parameters
+	 * @return list of {@link PatientQueue} that meet the parameters
 	 * @throws APIException
 	 */
 	@Transactional(readOnly = true)
@@ -118,7 +116,7 @@ public interface PatientQueueingService extends OpenmrsService {
 	 * @param patient The patient who is in the queue
 	 * @param status Status such as COMPLETED,PENDING
 	 * @param queueRoom The room where a patient is queued to
-	 * @return List<PatientQueue> A list of patientQueue that meet the parameters
+	 * @return list of {@link PatientQueue} that meet the parameters
 	 * @throws APIException
 	 */
 	@Transactional(readOnly = true)
@@ -188,7 +186,7 @@ public interface PatientQueueingService extends OpenmrsService {
 	 * @param locationTo Location Where patient was sent to
 	 * @param locationFrom Location Where patient was sent from
 	 * @param status Status such as COMPLETED,PENDING
-	 * @return List<PatientQueue> A list of patientQueue that meet the parameters
+	 * @return list of {@link PatientQueue} that meet the parameters
 	 */
 	@Transactional(readOnly = true)
 	@Authorized("Task: patientqueueing.viewQueue")
@@ -205,7 +203,7 @@ public interface PatientQueueingService extends OpenmrsService {
 	 * @param locationFrom Location Where patient was sent from
 	 * @param status Status such as COMPLETED,PENDING
 	 * @param queueRoom The room where the patient has been sent to
-	 * @return List<PatientQueue> A list of patientQueue that meet the parameters
+	 * @return list of {@link PatientQueue} that meet the parameters
 	 */
 	
 	@Transactional(readOnly = true)
